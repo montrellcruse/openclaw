@@ -1,0 +1,17 @@
+metric,revision,n,median_ms,p95_ms,min_ms,max_ms
+first_capability,base,6,10444.929,10672.621,10194.672,10672.621
+first_capability,head,6,10533.845,11553.367,10160.252,11553.367
+first_before_execute,base,6,9537.649,9811.391,9332.679,9811.391
+first_before_execute,head,6,9750.377,10604.296,9367.992,10604.296
+warm_capability,base,72,150.411,155.646,139.666,159.523
+warm_capability,head,72,145.463,150.390,138.842,151.459
+warm_plain,base,72,143.733,149.615,135.943,151.484
+warm_plain,head,72,144.829,149.691,137.304,150.695
+warm_plain_control,base,72,144.075,148.158,133.220,149.692
+warm_plain_control,head,72,144.334,148.759,138.990,149.881
+warm_plain_resume,base,72,0.002,0.004,0.001,0.005
+warm_plain_resume,head,72,0.004,0.008,0.002,0.018
+warm_capability_process_cpu,base,72,44.579,137.148,25.277,390.489
+warm_capability_process_cpu,head,72,38.501,388.702,29.364,504.081
+warm_plain_process_cpu,base,72,34.166,93.144,23.235,386.244
+warm_plain_process_cpu,head,72,36.028,110.428,23.237,386.809

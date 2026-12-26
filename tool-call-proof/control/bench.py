@@ -1,0 +1,347 @@
+import os
+import tempfile
+import shutil
+import json
+import subprocess
+import socket
+import uuid
+import time
+import signal
+import sys
+from pathlib import Path
+
+suite = sys.argv[1]
+assert suite == "status"
+candidate = "status"
+root = Path.cwd()
+assert not any(
+    (root / v / "gateway-tool-proof.mts").exists() for v in ("base", candidate)
+)
+label = uuid.uuid4().hex[:9]
+live = {}
+
+
+def fetch_git(v, *args):
+    return subprocess.check_output(["git", "-C", v, *args])
+
+
+def status_probe(tree):
+    markers = {
+        "src/status/status-text.ts": [
+            (
+                "return (await buildStatusReplyParts(params)).text;",
+                """globalThis.gatewayProofTrace?.("render-start");
+    const card = (await buildStatusReplyParts(params)).text;
+    globalThis.gatewayProofTrace?.("render-end");
+    return card;""",
+            ),
+            (
+                "const loaded = await withTimeout(",
+                """globalThis.gatewayProofTrace?.("cost-read");
+     await new Promise(resolve => setTimeout(resolve, 120));
+     globalThis.gatewayProofTrace?.("delay-end");
+     const loaded = await withTimeout(""",
+            ),
+        ],
+        "src/gateway/server-methods/tools-effective.ts": [
+            (
+                "const { params, respond, context } = options;",
+                """globalThis.gatewayProofTrace?.("tools.effective");
+      const { params, respond, context } = options;""",
+            )
+        ],
+    }
+    tool = "src/agents/tools/session-status-tool.ts"
+    is_head = tree.name == "status"
+    first = (
+        "const statusTextPromise = status.buildStatusText({"
+        if is_head
+        else "const statusText = await status.buildStatusText({"
+    )
+    resume = (
+        "const resultOverrideProvider = statusSessionEntry.providerOverride?.trim();"
+    )
+    entry = "const params = args as Record<string, unknown>;"
+    markers[tool] = [
+        (entry, 'globalThis.gatewayProofTrace?.("execute"); ' + entry),
+        (first, 'globalThis.gatewayProofTrace?.("before-render"); ' + first),
+        (resume, 'globalThis.gatewayProofTrace?.("after-await"); ' + resume),
+    ]
+    if is_head:
+        current = "const [statusText, capabilities] = await Promise.all(["
+        markers[tool].append(
+            (
+                current,
+                """
+            const [statusText, capabilities] =
+            !includeCapabilities && globalThis.controlDirectAwait
+              ? [await (globalThis.gatewayProofTrace?.("direct-branch"), statusTextPromise), undefined] : await Promise.all([""",
+            )
+        )
+    saved = {}
+    for name, edits in markers.items():
+        p = tree / name
+        original = p.read_text()
+        assert original == fetch_git(tree, "show", "HEAD:" + name).decode()
+        new = original
+        for before, after in edits:
+            assert original.count(before) == 1, (name, before, original.count(before))
+            new = new.replace(before, after)
+        saved[p] = (original, new)
+    return saved
+
+
+def start(v):
+    tree = root / v
+    worker = Path("src/status/status-text.ts")
+    original = fetch_git(v, "show", "HEAD:" + str(worker))
+    assert (tree / worker).read_bytes() == original
+    assert (
+        fetch_git(v, "rev-parse", "HEAD")
+        .decode()
+        .strip()
+        .startswith({"base": "017fc930b0", "status": "7146405ab2"}[v])
+    )
+    home = Path(tempfile.mkdtemp(dir=root, prefix=v + "-" + label + "-"))
+    (home / "bin").mkdir()
+    (home / "bin/node").symlink_to(shutil.which("node"))
+    state = home / "state"
+    state.mkdir()
+    (home / "tmp").mkdir()
+    trace = home / "trace.ndjson"
+    trace.touch()
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    profile = "proof-" + v + "-" + label + "-" + home.name[-6:].replace("_", "x")
+    env = dict(
+        HOME=str(home),
+        TMPDIR=str(home / "tmp") + "/",
+        PATH=str(home / "bin") + ":/usr/bin:/bin:/usr/sbin:/sbin",
+        USER="fixture",
+        OPENCLAW_HOME=str(home),
+        OPENCLAW_STATE_DIR=str(state),
+        OPENCLAW_CONFIG_PATH=str(state / "openclaw.json"),
+        OPENCLAW_PROFILE=profile,
+        OPENCLAW_LAUNCHD_LABEL="local." + profile,
+        OPENCLAW_GATEWAY_PORT=str(port),
+        OPENCLAW_BUNDLED_PLUGINS_DIR=str(tree / "extensions"),
+        NODE_OPTIONS="--max-old-space-size=960 --max-semi-space-size=4",
+        GOMAXPROCS="2",
+        UV_THREADPOOL_SIZE="2",
+        RAYON_NUM_THREADS="1",
+        NO_COLOR="1",
+        OPENCLAW_DISABLE_BONJOUR="1",
+        OPENCLAW_NO_RESPAWN="1",
+        OPENCLAW_SKIP_CHANNELS="1",
+        OPENCLAW_SKIP_CRON="1",
+        OPENCLAW_SKIP_GMAIL_WATCHER="1",
+        OPENCLAW_SKIP_BROWSER_CONTROL_SERVER="1",
+        OPENCLAW_SKIP_CANVAS_HOST="1",
+        OPENCLAW_SKIP_ACPX_RUNTIME="1",
+        OPENCLAW_SKIP_ACPX_RUNTIME_PROBE="1",
+        OPENCLAW_SKIP_PROVIDERS="1",
+    )
+    harness = tree / "gateway-tool-proof.mts"
+    log = open(home / "child.log", "w")
+    print("Launching", v, home.name, port, flush=True)
+    edits = status_probe(tree)
+    for file, (before, after) in edits.items():
+        file.write_text(after)
+    shutil.copy("status.mts", harness)
+    try:
+        child = subprocess.Popen(
+            [
+                "node",
+                "--expose-gc",
+                "--optimize-for-size",
+                "--cpu-prof",
+                "--cpu-prof-interval=4000",
+                "--cpu-prof-dir=" + str(home),
+                "--import",
+                "tsx",
+                harness.name,
+            ],
+            env=env,
+            cwd=tree,
+            stdin=subprocess.PIPE,
+            stdout=log,
+            stderr=log,
+            start_new_session=True,
+            text=True,
+        )
+    except:
+        for file, (before, after) in edits.items():
+            file.write_text(before)
+        harness.unlink()
+        raise
+    live[v] = (child, home, trace, edits, harness, log)
+    await_file(v, lambda: (state / "ready").exists(), 120)
+    print("Warm", v, trace.read_text()[-440:], flush=True)
+
+
+def guard_memory():
+    lines = subprocess.check_output(
+        ["/bin/ps", "-eo", "pgid,rss"], text=True
+    ).splitlines()[1:]
+    total = sum(
+        int(b)
+        for a, b in [r.split() for r in lines]
+        if int(a) in {obj[0].pid for obj in live.values()}
+    )
+    if total > 3 * 1024 * 1024:
+        raise Exception(f"RSS cap exceeded at {total} KiB")
+
+
+def await_file(v, check, timeout):
+    p, home, *_ = live[v]
+    start = time.monotonic()
+    while not check():
+        if p.poll() is not None or time.monotonic() - start > timeout:
+            raise Exception(v + " failed, check " + home.name)
+        if time.monotonic() - start > 2:
+            guard_memory()
+        time.sleep(0.12)
+
+
+def invoke(v, mode="run"):
+    guard_memory()
+    p, home, trace, *_ = live[v]
+    log = home / "child.log"
+    with log.open() as f:
+        f.seek(0, 2)
+        p.stdin.write(mode + "\n")
+        p.stdin.flush()
+        start = last_check = time.monotonic()
+        while True:
+            line = f.readline()
+            if line.startswith("SAMPLE "):
+                data = json.loads(line[7:])
+                break
+            if p.poll() is not None or time.monotonic() - start > 30:
+                raise Exception("sample timeout")
+            if not line:
+                if time.monotonic() - last_check > 1:
+                    guard_memory()
+                    last_check = time.monotonic()
+                time.sleep(0.01)
+    if suite == "status":
+        print(
+            v,
+            mode,
+            round(data["elapsed"], 2),
+            [(k, round(x, 2)) for k, x in data["trace"]],
+            flush=True,
+        )
+        events = [k for k, x in data["trace"]]
+        assert (
+            events.count("tools.effective") == int(mode == "run")
+            and events.count("render-start") == 1
+            and events.count("render-end") == 1
+            and events.count("cost-read") == 1
+        )
+        if mode == "run":
+            assert (events.index("tools.effective") < events.index("render-end")) == (
+                v == "status"
+            )
+        assert events.count("direct-branch") == int(mode == "direct" and v == "status")
+        assert data["status"] == 200
+        assert all(
+            events.count(k) == 1
+            for k in ["before-render", "execute", "after-await", "delay-end"]
+        )
+        assert (
+            events.index("before-render")
+            < events.index("render-start")
+            < events.index("render-end")
+            < events.index("after-await")
+        )
+        return data
+
+
+def stop():
+    for child, home, trace, edits, harness, log in live.values():
+        if child.poll() is None:
+            try:
+                child.stdin.write("close\n")
+                child.stdin.flush()
+                child.wait(timeout=10)
+            except (BrokenPipeError, subprocess.TimeoutExpired):
+                if child.poll() is None:
+                    os.killpg(child.pid, signal.SIGTERM)
+                try:
+                    child.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    os.killpg(child.pid, signal.SIGKILL)
+                    child.wait()
+        for file, (before, after) in edits.items():
+            assert file.read_text() == after
+            file.write_text(before)
+        harness.unlink()
+        log.close()
+    live.clear()
+
+
+def main():
+    print(
+        "6 new AB/BA pairs, initial capability, 3 preliminary calls, 12 triplets",
+        flush=True,
+    )
+    assert not Path("samples.jsonl").exists()
+    fixed_lines = None
+    for j in range(6):
+        for variant in ["base", "status"] if j % 2 == 0 else ["status", "base"]:
+            print("BEGIN", j, variant, time.ctime(), os.getloadavg(), flush=True)
+            try:
+                start(variant)
+                home = live[variant][1]
+
+                def run(mode, phase, idx):
+                    nonlocal fixed_lines
+                    data = invoke(variant, mode)
+                    if mode == "run":
+                        if fixed_lines is None:
+                            fixed_lines = data["lines"]
+                        assert fixed_lines == data["lines"]
+                    else:
+                        assert data["lines"] == []
+                    data.pop("available", None)
+                    data.pop("lines", None)
+                    with open("samples.jsonl", "a") as f:
+                        print(
+                            json.dumps(
+                                dict(
+                                    revision=variant,
+                                    pair=j,
+                                    phase=phase,
+                                    idx=idx,
+                                    mode=mode,
+                                    **data,
+                                )
+                            ),
+                            file=f,
+                        )
+
+                run("run", "first", 0)
+                for i, mode in enumerate(["plain", "run", "direct"]):
+                    run(mode, "prelim", i)
+                for i in range(12):
+                    run("run", "warm", i)
+                    for mode in (
+                        ["plain", "direct"] if (i + j) % 2 == 0 else ["direct", "plain"]
+                    ):
+                        run(mode, "warm", i)
+                assert "failed during load" not in (home / "child.log").read_text()
+            finally:
+                stop()
+            prof = Path("prof-" + str(j) + "-" + variant)
+            prof.mkdir()
+            for item in home.glob("*.cpuprofile"):
+                item.rename(prof / item.name)
+            if home.resolve().parent == root and (home / "state/ready").exists():
+                shutil.rmtree(home)
+            print("DONE", j, variant, time.ctime(), os.getloadavg(), flush=True)
+
+
+if __name__ == "__main__":
+    main()

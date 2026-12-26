@@ -1,0 +1,7 @@
+pair,order,base_pre_execute_ms,head_pre_execute_ms,base_web_samples,base_dispatch_samples,head_web_samples,head_dispatch_samples,first_total_delta_ms,first_from_render_delta_ms,warm_capability_median_delta_ms,warm_plain_median_delta_ms,head_paired_normal_minus_direct_median_ms,base_placebo_median_ms
+1,AB,9470.15,10022.81,1842,2202,1935,2332,411.636,-121.637,-5.223,0.278,-1.3362,0.2729
+2,BA,9605.14,9367.99,1878,2242,1902,2246,-315.593,-77.212,-3.710,1.131,1.8585,1.6281
+3,AB,9332.68,9851.88,1854,2215,1910,2301,431.358,-85.153,-6.171,0.486,-1.2186,-0.3691
+4,BA,9442.42,9591.73,1870,2223,1893,2257,63.131,-85.697,-3.183,1.806,1.5729,2.1977
+5,AB,9750.85,9648.87,1923,2298,1873,2270,-181.543,-80.502,-6.133,1.497,-1.0982,-2.4135
+6,BA,9811.39,10604.30,1920,2309,2065,2478,880.746,87.719,-6.570,1.114,0.3647,0.1255
