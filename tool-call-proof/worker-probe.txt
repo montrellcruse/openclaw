@@ -1,0 +1,8 @@
+await (async () => {
+        const t = performance.now();
+        const rows = await searchChunksByEmbedding({ ...request.query, db });
+        const ms = performance.now() - t;
+        const ids = request.query.candidateIds;
+        probeWrite(PROBE_FILE, JSON.stringify({thread:probeThread, ms, n:rows.length, ids:ids?.length??0, outside:rows.filter(r => r.id.startsWith("lex-")).length, score:rows[0]?.score, source:request.query.sourceFilter.params})+"\n");
+        return rows;
+      })()
