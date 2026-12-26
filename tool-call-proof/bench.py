@@ -274,6 +274,51 @@ def invoke(v, mode="run"):
     return data, rows
 
 
+def stop():
+    for child, home, trace, edits, harness, log in live.values():
+        if child.poll() is None:
+            try:
+                child.stdin.write("close\n")
+                child.stdin.flush()
+                child.wait(timeout=10)
+            except (BrokenPipeError, subprocess.TimeoutExpired):
+                if child.poll() is None:
+                    os.killpg(child.pid, signal.SIGTERM)
+                try:
+                    child.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    os.killpg(child.pid, signal.SIGKILL)
+                    child.wait()
+        for file, (before, after) in edits.items():
+            assert file.read_text() == after
+            file.write_text(before)
+        harness.unlink()
+        log.close()
+    live.clear()
+
+
+if "--cold" in sys.argv:
+    assert suite == "status"
+    all_rows = []
+    print("Cold host load", os.getloadavg(), flush=True)
+    for j in range(5):
+        trials = {}
+        for variant in ["base", "status"] if j % 2 == 0 else ["status", "base"]:
+            try:
+                start(variant)
+                home = live[variant][1]
+                trials[variant] = [invoke(variant), invoke(variant, "plain")]
+                assert "failed during load" not in (home / "child.log").read_text()
+            finally:
+                stop()
+            if home.resolve().parent == root and (home / "state/ready").exists():
+                shutil.rmtree(home)
+        assert trials["base"][0]["lines"] == trials["status"][0]["lines"]
+        all_rows.append(trials)
+        Path("cold.json").write_text(json.dumps(all_rows))
+    sys.exit(0)
+
+
 try:
     out = []
     start(candidate)
@@ -353,22 +398,4 @@ try:
             ).hexdigest(),
         )
 finally:
-    for child, home, trace, edits, harness, log in live.values():
-        if child.poll() is None:
-            try:
-                child.stdin.write("close\n")
-                child.stdin.flush()
-                child.wait(timeout=10)
-            except (BrokenPipeError, subprocess.TimeoutExpired):
-                if child.poll() is None:
-                    os.killpg(child.pid, signal.SIGTERM)
-                try:
-                    child.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    os.killpg(child.pid, signal.SIGKILL)
-                    child.wait()
-        for file, (before, after) in edits.items():
-            assert file.read_text() == after
-            file.write_text(before)
-        harness.unlink()
-        log.close()
+    stop()

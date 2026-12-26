@@ -18,8 +18,8 @@ versions = {
 
 
 def main():
-    if len(sys.argv) != 2 or sys.argv[1] not in ("memory", "status"):
-        raise SystemExit("Usage: python3 rerun.py memory|status")
+    if sys.argv[1:] not in (["memory"], ["status"], ["status", "--cold"]):
+        raise SystemExit("Usage: python3 rerun.py memory | status [--cold]")
     suite = sys.argv[1]
     source = Path(__file__).resolve().parent
     repo = source.parent
@@ -80,7 +80,9 @@ def main():
                     },
                     check=True,
                 )
-            subprocess.run([sys.executable, "bench.py", suite], cwd=root, check=True)
+            subprocess.run(
+                [sys.executable, "bench.py", suite, *sys.argv[2:]], cwd=root, check=True
+            )
             subprocess.run([sys.executable, "report.py"], cwd=root, check=True)
     finally:
         for tree in trees:

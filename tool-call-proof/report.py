@@ -79,3 +79,15 @@ if Path("status-pairs.json").exists():
                 [(k, round(t, 2)) for k, t in medianCall["trace"]],
                 medianCall["lines"],
             )
+
+if Path("cold.json").exists():
+    raw = json.loads(Path("cold.json").read_text())
+    assert len(raw) == 5
+    for v in ("base", "status"):
+        for i, mode in enumerate(["first capability", "plain following capability"]):
+            print(
+                v,
+                mode,
+                "min median p95 max",
+                stats([pair[v][i]["elapsed"] for pair in raw]),
+            )
